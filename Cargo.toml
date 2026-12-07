@@ -1,6 +1,6 @@
 [package]
 name = "ppr-rs"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Fast CLI ETL pipeline for web scraping, CSV cleaning, fuzzy deduplication, and ML feature signal auditing"
 license = "MIT"

@@ -10,10 +10,14 @@ use std::path::PathBuf;
 #[derive(Parser)]
 #[command(name = "ppr-rs", version, about = "Быстрый CLI-пайплайн парсинга, очистки, дедупликации и аудита таблиц")]
 struct Cli {
-    /// Путь к входному CSV-файлу
-    input: PathBuf,
+    /// Путь к входному CSV-файлу ИЛИ стартовый URL сайта для автообхода (https://...)
+    input: String,
 
-    /// Имя колонки со ссылками для многопоточного парсинга страниц
+    /// Лимит страниц при автообходе сайта по стартовой ссылке
+    #[arg(long, default_value_t = 50)]
+    max_pages: usize,
+
+    /// Имя колонки со ссылками (если передан CSV со списком URL)
     #[arg(long)]
     url_col: Option<String>,
 
@@ -38,22 +42,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
     fs::create_dir_all(&cli.out_dir)?;
 
-    let (mut table, stats) = loader::load_and_clean(&cli.input)?;
-    println!(
-        "✔ Загружено: {} из {} строк | кодировка: {} | разделитель: '{}' | удалено точных дублей: {}",
-        stats.clean_rows, stats.raw_rows, stats.encoding, stats.delimiter, stats.duplicates_removed
-    );
-
-    let stem = cli.input.file_stem().unwrap_or_default().to_string_lossy();
-
-    // Если передана колонка со ссылками — запускаем многопоточный парсер
-    if let Some(ref url_col) = cli.url_col {
-        let scraped = scraper::scrape_urls_from_table(&table, url_col)?;
-        println!("✔ Обработано страниц по ссылкам: {}", scraped.rows.len());
-        let scraped_path = cli.out_dir.join(format!("{}_scraped.csv", stem));
+    let (mut table, stem) = if cli.input.starts_with("http://") || cli.input.starts_with("https://") {
+        let scraped = scraper::crawl_site_bfs(&cli.input, cli.max_pages)?;
+        println!("✔ Автообход завершён: собрано {} страниц с домена", scraped.rows.len());
+        let scraped_path = cli.out_dir.join("site_crawled.csv");
         loader::save_csv(&scraped_path, &scraped)?;
-        table = scraped;
-    }
+        (scraped, "site".to_string())
+    } else {
+        let path = PathBuf::from(&cli.input);
+        let (mut tbl, stats) = loader::load_and_clean(&path)?;
+        println!(
+            "✔ Загружено: {} из {} строк | кодировка: {} | разделитель: '{}' | удалено точных дублей: {}",
+            stats.clean_rows, stats.raw_rows, stats.encoding, stats.delimiter, stats.duplicates_removed
+        );
+        let file_stem = path.file_stem().unwrap_or_default().to_string_lossy().to_string();
+
+        if let Some(ref url_col) = cli.url_col {
+            let scraped = scraper::scrape_urls_from_table(&tbl, url_col)?;
+            println!("✔ Обработано страниц по ссылкам: {}", scraped.rows.len());
+            let scraped_path = cli.out_dir.join(format!("{}_scraped.csv", file_stem));
+            loader::save_csv(&scraped_path, &scraped)?;
+            tbl = scraped;
+        }
+        (tbl, file_stem)
+    };
 
     if let Some(ref col) = cli.dedup_col {
         let pairs = dedup::find_fuzzy_duplicates(&mut table, col, cli.threshold);
